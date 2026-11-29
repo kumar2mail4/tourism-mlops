@@ -1,0 +1,70 @@
+# Name shown in the GitHub Actions tab.
+name: MLOps Pipeline
+
+# Run on every push to main (except pushes that only change models/),
+# or manually from the Actions tab.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["models/**"]
+  workflow_dispatch:
+
+# Allow the workflow to commit the trained model back to the repository.
+permissions:
+  contents: write
+
+jobs:
+  # Job 1: validate the dataset columns.
+  register-data:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11", cache: pip }
+      - run: pip install -r requirements.txt
+      - run: python src/data_register.py
+
+  # Job 2: clean and split the data, then share the splits as an artifact.
+  prepare-data:
+    needs: register-data
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11", cache: pip }
+      - run: pip install -r requirements.txt
+      - run: python src/data_prep.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: splits
+          path: artifacts/
+
+  # Job 3: train, log experiments, save the best model, and commit it.
+  train-model:
+    needs: prepare-data
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11", cache: pip }
+      - run: pip install -r requirements.txt
+      # Download the train/test splits produced by the previous job.
+      - uses: actions/download-artifact@v4
+        with:
+          name: splits
+          path: artifacts/
+      - run: python src/train.py
+      # Keep the MLflow logs as a downloadable artifact.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mlruns
+          path: mlruns/
+      # Commit the trained model to main. The commit only happens if the file changed.
+      - name: Commit model to main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -f models/best_model.joblib
+          git diff --cached --quiet || git commit -m "Update trained model [skip ci]"
+          git pull --rebase origin main
+          git push origin main
